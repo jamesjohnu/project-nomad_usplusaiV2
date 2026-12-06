@@ -17,8 +17,8 @@
 
 **Dependencies:**
 - **Phase 0** (fork distribution) is a prerequisite for every phase. This plan builds no images of its own, so it only needs Phase 0 for the admin image it ships in.
-- **Phase 1** (auth) is a **hard prerequisite of Tasks 9–13**: they call `authState`/`effectiveAuthEnabled` from `admin/app/services/auth_state_service.ts` and Phase 1's `auth_controller.ts`.
-- Tasks 1–8 (the 10 apps and all pure third-party logic) do not depend on Phase 1 and can merge first.
+- **Phase 1** (auth) is a **hard prerequisite of Tasks 10–13**: they call `authState`/`effectiveAuthEnabled` from `admin/app/services/auth_state_service.ts` and Phase 1's `auth_controller.ts`.
+- Tasks 1–9 (the 10 apps, all pure third-party logic and the schema) do not depend on Phase 1 and can merge first.
 - **Phase 2:** this plan adds `SERVICE_PLATFORMS` entries if Phase 2 has merged; otherwise Phase 2 adds them.
 - **Phase 4:** Phase 4's Valhalla seeds host port 8470, which Homebox owns. Task 1's port-uniqueness test will fail when Phase 4 merges until Phase 4 moves Valhalla. Use 8600 or above, outside this plan's 8510–8590 and 8700–8990.
 
@@ -594,7 +594,7 @@ Rules:
   - `allows a cross-port GET`
   - `IPv4-mapped IPv6 client in the subnet is denied` (`::ffff:172.31.0.5`)
 - [ ] **Step 2: Run to verify they fail.** `node --import ts-node-maintained/register/esm --test tests/unit/request_origin_guard.spec.ts`. Expected: FAIL.
-- [ ] **Step 3: Implement** the pure decision, the state singleton and the middleware (`ctx.request.ip()`, `header('origin')`, `header('host')`). Leave `trustProxy` as configured: NOMAD is not behind a proxy by default, and a forged `X-Forwarded-For` must not unblock a container.
+- [ ] **Step 3: Implement** the pure decision, the state singleton (with `active:false` until Task 10 wires `refresh()` to the Task 9 `network_isolated` column) and the middleware (`ctx.request.ip()`, `header('origin')`, `header('host')`). Leave `trustProxy` as configured: NOMAD is not behind a proxy by default, and a forged `X-Forwarded-For` must not unblock a container.
 - [ ] **Step 4: Run to verify they pass.** Expected: PASS.
 - [ ] **Step 5: Commit.** `git commit -m "feat(security): block third-party containers and cross-port pages from the admin API"`
 
