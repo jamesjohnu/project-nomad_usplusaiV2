@@ -20,7 +20,7 @@ Close the gaps the benchmark found between this NOMAD fork and its strongest riv
 | 5 | Bigger app catalog + third-party catalog sources | IIAB 30+ apps, Umbrel 300+, CasaOS, Runtipi custom stores | `plans/2026-12-06-5-app-catalog.md` |
 | 6 | Hybrid BM25 + dense retrieval and cross-encoder reranking | Open WebUI | `plans/2026-12-06-6-rag-hybrid-rerank.md` |
 
-Phases are independent deliverables. Each plan must produce working, tested software on its own. Phase 3 depends on the host-access mechanism chosen in phase 2 only if phase 2 introduces one; otherwise it defines its own.
+Each plan must produce working, tested software on its own. Dependencies (updated after review): every phase depends on Phase 0; Phase 3 (hotspot) depends on Phase 1 (auth), because a hotspot without sign-in hands admin rights to any Wi-Fi guest (finding H2); Phase 3 defines the host agent that later phases may reuse.
 
 ## Goals
 
