@@ -20,7 +20,7 @@
 - Each plan ends with docs updates under `admin/docs/` and a README/FAQ line where user-visible.
 - Run one spec: `cd admin && node --import ts-node-maintained/register/esm --test tests/unit/<name>.spec.ts`. Typecheck: `cd admin && npm run typecheck`.
 - If Phase 1 (auth) has merged, every mutating route here (`POST`/`DELETE`) goes under its admin-only middleware; `GET` search and `POST /route` follow its "visitors may read maps" toggle.
-- Host port reserved by this plan: **8600** (Valhalla, bound to 127.0.0.1 only). It is outside every range in use: built-ins 8090–8500 (`service_seeder.ts`, Homebox owns 8470 at `:466`), Phase 5's new apps 8510–8590 + 8123, and Phase 5's third-party remap range 8700–8990 (`docs/superpowers/plans/2026-12-06-5-app-catalog.md`). Phase 5's test `no two services publish the same host port` covers this entry once it is in the seeder; Phase 5's range comment ("ports 8400–8599, plus 8123") must not grow to include 8600.
+- Host port reserved by this plan: **8600** (Valhalla, bound to 127.0.0.1 only). It is outside every range in use: built-ins 8090–8500 (`service_seeder.ts`, Homebox owns 8470 at `:466`), Phase 5's new apps 8510–8590 + 8123, and Phase 5's third-party remap range 8700–8990 (`docs/superpowers/plans/2026-12-06-5-app-catalog.md`). Phase 5's test `no two services publish the same host port` covers this entry once it is in the seeder; Phase 5's range comment ("ports 8400–8599, plus 8123") must not grow to include 8600. Phase 5's custom-app range starts at 8600 (`CUSTOM_PORT_RANGE`), so Phase 5 lists 8600 in `RESERVED_HOST_PORTS` (coordinator cross-plan fix).
 
 ## Decisions and evidence (read before Task 1)
 

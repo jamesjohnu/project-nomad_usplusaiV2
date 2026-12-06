@@ -340,7 +340,7 @@ test('every new app binds only under the storage root')
   - `collectHostPorts(containerConfig: string | Record<string, any> | null | undefined): number[]`
   - `nextFreePort(taken: ReadonlySet<number>, range: PortRange): number | null`
   - `interface PortRange { start: number; step: number; max: number }`
-  - `RESERVED_HOST_PORTS = [8080, 9999] as const`
+  - `RESERVED_HOST_PORTS = [8080, 8600, 9999] as const` (8600 is reserved for Phase 4's loopback-only Valhalla; coordinator cross-plan fix, since `CUSTOM_PORT_RANGE` starts at 8600)
   - `CUSTOM_PORT_RANGE = { start: 8600, step: 10, max: 8690 }`
   - `THIRD_PARTY_PORT_RANGE = { start: 8700, step: 10, max: 8990 }`
 
