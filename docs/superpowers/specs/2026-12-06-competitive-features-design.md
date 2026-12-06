@@ -1,0 +1,55 @@
+# Competitive features roadmap — design
+
+**Date:** 2026-12-06
+**Source:** `reports/Offline knowledge server competitors.md` (competitive benchmark)
+**Status:** User chose "just dive in, use the report's priority order; don't worry about divergence from upstream." Every decision below not stated by the user is the planner's call, marked as such.
+
+## Intent
+
+Close the gaps the benchmark found between this NOMAD fork and its strongest rivals, in the report's priority order, while keeping what NOMAD already leads on: library-wired, evaluated RAG; curated content; managed auto-updates.
+
+## Phases (priority order, from the report)
+
+| # | Feature | Rival it answers | Plan file |
+|---|---|---|---|
+| 1 | Optional authentication | Umbrel 2.0 accounts, Cosmos MFA/OIDC, Open WebUI RBAC | `plans/2026-12-06-1-optional-auth.md` |
+| 2 | Official ARM64 / Raspberry Pi 5 support + no-AI "Library mode" install profile | IIAB, Kiwix Hotspot, Prepper Disk, PREPD | `plans/2026-12-06-2-arm64-library-mode.md` |
+| 3 | Wi-Fi hotspot mode | IIAB, Kiwix Hotspot, RACHEL, Prepper Disk | `plans/2026-12-06-3-wifi-hotspot.md` |
+| 4 | Non-US map presets, offline place-name search, offline routing | IIAB maps, Off-Grid AI routing | `plans/2026-12-06-4-maps-search-routing.md` |
+| 5 | Bigger app catalog + third-party catalog sources | IIAB 30+ apps, Umbrel 300+, CasaOS, Runtipi custom stores | `plans/2026-12-06-5-app-catalog.md` |
+| 6 | Hybrid BM25 + dense retrieval and cross-encoder reranking | Open WebUI | `plans/2026-12-06-6-rag-hybrid-rerank.md` |
+
+Phases are independent deliverables. Each plan must produce working, tested software on its own. Phase 3 depends on the host-access mechanism chosen in phase 2 only if phase 2 introduces one; otherwise it defines its own.
+
+## Goals
+
+1. **Auth (planner's call on shape):** opt-in, **off by default** so existing installs and NOMAD's "open on a trusted LAN" model are unchanged. When on: one admin account created in a first-run flow, optional extra accounts with role `admin` or `user`; admin-only for settings, installs, deletions, updates, custom containers and any mutating API; a toggle for whether unauthenticated visitors may read the library, maps and chat (default: may read). Built on `@adonisjs/auth` (already a dependency, not configured) with the session guard (session middleware currently commented out in `admin/start/kernel.ts`). Password reset via an `ace` CLI command run on the host. Rate-limit login.
+2. **ARM64 + Library mode:** multi-arch (`linux/amd64,linux/arm64`) images for the admin app and every sidecar built in this repo; installer accepts `aarch64`; target hardware Raspberry Pi 5 (8 GB) with NVMe or USB SSD. "Library mode" is an install/settings profile with no Ollama/Qdrant: AI surfaces hidden, RAG jobs not scheduled, Supply Depot hides apps whose images lack arm64. x86 behaviour must not regress.
+3. **Wi-Fi hotspot:** opt-in from Settings; the host's spare Wi-Fi interface becomes an access point (SSID/password set by the user), clients get DHCP and resolve a local name (e.g. `nomad.lan`) to the server; never touches the interface carrying the host's current default route.
+4. **Maps:** (a) curated non-US region presets using the existing country-extract machinery (no new hosting); (b) offline place-name search over installed regions, built from data already on disk (place/POI labels inside the installed PMTiles) into a local full-text index; (c) offline routing as an optional, separately installed component, sized per region.
+5. **App catalog:** add roughly 10 offline-capable apps that rivals ship (selection criteria: works offline, maintained, arm64 image available, fits the survival/education/household audience); support adding third-party catalog sources (a URL or file of app definitions in the existing service format) with the same safety guard used for custom containers.
+6. **RAG:** add sparse BM25-style retrieval fused with dense results and an optional local cross-encoder reranker. **Ship only if** the existing eval harness (`node ace eval:retrieval`, 99-question golden set; current default recall@5 0.991, precision@5 0.524) shows no recall loss and a precision gain; keep the current pipeline as the fallback and a setting to switch.
+
+## Non-goals
+
+- Protecting bundled third-party apps that listen on their own ports (Kiwix, Kolibri, Jellyfin...) behind NOMAD auth. Document the limitation; network controls remain the answer there.
+- Selling hardware, hosting new content mirrors, or a translated UI (not in the report's top six).
+- Internet-facing hardening beyond what auth gives; NOMAD remains a LAN appliance.
+
+## Anti-goals (fail even if it "works")
+
+- Any feature that needs internet at runtime after its content is downloaded.
+- Locking out an existing install on upgrade (auth must default off; migrations must be additive).
+- Making the x86 + GPU AI path slower or less accurate.
+
+## Global constraints
+
+- Stack: AdonisJS 6 + TypeScript backend, React/Inertia frontend, Lucid migrations in `admin/database/migrations/`, settings in `KVStore`, background work on BullMQ queues.
+- Tests: `node:test` unit specs in `admin/tests/unit/*.spec.ts` (run with `npm run test:unit` in `admin/`); pure decision logic goes in `admin/app/utils/*` so it is unit-testable without Docker/DB, as the codebase already does (e.g. `kb_ingest_decision.ts`).
+- Every behaviour change is opt-in or invisible to existing installs.
+- Host-level actions from the containerised admin app go through an explicit, narrow mechanism (existing sidecar pattern in `install/sidecar-*`), never by mounting the whole host.
+- Each plan ends with docs updates under `admin/docs/` and a README/FAQ line where user-visible.
+
+## What is left to each planner
+
+Exact files, names, signatures, tests and task order within each phase, following existing code patterns.
