@@ -376,37 +376,64 @@ test('memory is bounded', () => {
 
 ### Task 3: Users table, session/auth/shield wiring, auth state cache
 
-This task produces no visible behaviour change. Auth stays off, nothing is gated yet, and CSRF is skipped.
+This task produces no visible behaviour change. Auth stays off, nothing is gated yet, and CSRF is skipped everywhere except `/api/auth/*`, which does not exist yet.
 
 **Files:**
-- Create: `admin/database/migrations/1787100000001_create_users_table.ts`, `admin/app/models/user.ts`, `admin/config/auth.ts`, `admin/constants/auth.ts`, `admin/app/utils/auth_settings_cache.ts`, `admin/app/services/auth_state_service.ts`, `admin/app/middleware/auth_state_middleware.ts`
-- Modify: `admin/config/session.ts` (replace the commented file), `admin/config/shield.ts:18-23`, `admin/adonisrc.ts:39-62` (providers), `admin/start/kernel.ts:41-46`, `admin/types/kv_store.ts` (add keys)
-- Test: `admin/tests/unit/auth_settings_cache.spec.ts`, `admin/tests/unit/auth_constants.spec.ts`
+- Create:
+  - `admin/database/migrations/1787100000001_create_users_table.ts`. The prefix is distinct from Phase 5's `1787000000001`.
+  - `admin/app/models/user.ts`, `admin/config/auth.ts`, `admin/constants/auth.ts`
+  - `admin/app/utils/auth_settings_cache.ts`, `admin/app/services/auth_state_service.ts`, `admin/app/middleware/auth_state_middleware.ts`
+- Modify:
+  - `admin/config/session.ts` (replace the commented file)
+  - `admin/config/app.ts:32-38` (cookie defaults)
+  - `admin/config/shield.ts:18-23`
+  - `admin/adonisrc.ts:39-62` (providers)
+  - `admin/start/kernel.ts:41-46`
+  - `admin/types/kv_store.ts` (add keys)
+- Test: `admin/tests/unit/auth_settings_cache.spec.ts`, `admin/tests/unit/auth_constants.spec.ts`, `admin/tests/functional/cookie_config.spec.ts`
 
 **Interfaces:**
-- Consumes: `shouldEnforceCsrf` (Task 1).
+- Consumes: `shouldEnforceCsrf`, `PUBLIC_ROUTES` (Task 1).
 - Produces:
-  - `users` table with columns `id` increments, `username` string(64) unique not null, `password` string(255) not null, `role` string(16) not null default `'user'`, `created_at`, `updated_at`. `down()` drops the table.
-  - `User` model (`#models/user`) built as `compose(BaseModel, withAuthFinder(() => hash.use('scrypt'), { uids: ['username'], passwordColumnName: 'password' }))`, with `declare role: Role`. `password` is `serializeAs: null`.
+  - `users` table with these columns. `down()` drops the table.
+    - `id` increments
+    - `username` string(64), unique, not null
+    - `password` string(255), not null
+    - `role` string(16), not null, default `'user'`
+    - `session_version` integer unsigned, not null, default `0`
+    - `created_at`, `updated_at`
+  - `User` model (`#models/user`) built as `compose(BaseModel, withAuthFinder(() => hash.use('scrypt'), { uids: ['username'], passwordColumnName: 'password' }))`, with `declare role: Role` and `declare sessionVersion: number`. `password` is `serializeAs: null`.
   - KV keys `'auth.enabled': 'boolean'` and `'auth.guestRead': 'boolean'` in `KV_STORE_SCHEMA`. They are **not** added to `SETTINGS_KEYS`.
-  - `constants/auth.ts`: `SESSION_COOKIE_NAME = 'nomad-session'`, `SESSION_AGE = '24h'`, `SESSION_COOKIE_OPTIONS = { path: '/', httpOnly: true, secure: false, sameSite: 'lax' } as const`, `AUTH_STATE_TTL_MS = 10_000`, `GUEST_READ_DEFAULT = true`
+  - `constants/auth.ts`:
+    - `SESSION_COOKIE_NAME = 'nomad-session'`
+    - `SESSION_AGE = '24h'`
+    - `SESSION_COOKIE_OPTIONS = { path: '/', httpOnly: true, secure: false, sameSite: 'lax' } as const`
+    - `XSRF_COOKIE_OPTIONS = { path: '/', secure: false, sameSite: 'lax', maxAge: '24h' } as const`
+    - `APP_COOKIE_SECURE = false`
+    - `AUTH_STATE_TTL_MS = 10_000`
+    - `GUEST_READ_DEFAULT = true`
   - `type AuthState = { enabled: boolean; guestRead: boolean; hasAdmin: boolean }` (in `auth_settings_cache.ts`)
-  - `class AuthSettingsCache { constructor(loader: () => Promise<AuthState>, ttlMs?: number, now?: () => number); get(): Promise<AuthState>; invalidate(): void }`
-  - `auth_state_service.ts`: `export const authState: AuthSettingsCache`. Its loader reads `auth.enabled` (null→false), `auth.guestRead` (null→`GUEST_READ_DEFAULT`) and `hasAdmin` (a `User.query().where('role','admin').first()` that is not null). Also `export function effectiveAuthEnabled(s: AuthState): boolean` returning `s.enabled && s.hasAdmin`.
-  - `HttpContext.authState: AuthState`, declared by module augmentation in `auth_state_middleware.ts`.
-  - Router middleware order in `start/kernel.ts`: bodyparser → `@adonisjs/session/session_middleware` → `#middleware/auth_state_middleware` → shield → `@adonisjs/auth/initialize_auth_middleware` → compression. Task 5 inserts access control after initialize_auth.
+  - `class AuthSettingsCache { constructor(loader: () => Promise<AuthState>, ttlMs?: number, now?: () => number); get(): Promise<AuthState>; invalidate(): void }`. A failed load serves the last good value if one exists, and rethrows otherwise. It never caches the failure.
+  - `auth_state_service.ts`:
+    - `export const authState: AuthSettingsCache`. Its loader reads `auth.enabled` (null→false), `auth.guestRead` (null→`GUEST_READ_DEFAULT`) and `hasAdmin` (a `User.query().where('role','admin').first()` that is not null). A MySQL `ER_NO_SUCH_TABLE` error on `users` yields `hasAdmin: false`.
+    - `export function effectiveAuthEnabled(s: AuthState | undefined): boolean` returning `!!s && s.enabled && s.hasAdmin`.
+  - `HttpContext.authState?: AuthState`, declared by module augmentation in `auth_state_middleware.ts`. It is left `undefined` for `PUBLIC_ROUTES`, so `/api/health` never touches the DB.
+  - Router middleware order in `start/kernel.ts`: bodyparser → `@adonisjs/session/session_middleware` → `#middleware/auth_state_middleware` → `@adonisjs/auth/initialize_auth_middleware` → shield → compression. Task 5 inserts access control between `initialize_auth` and shield.
 
 - [ ] **Step 1: Write the failing tests.**
 
 ```ts
 // auth_constants.spec.ts
-import { SESSION_COOKIE_OPTIONS, GUEST_READ_DEFAULT } from '../../constants/auth.js'
+import { SESSION_COOKIE_OPTIONS, XSRF_COOKIE_OPTIONS, APP_COOKIE_SECURE, GUEST_READ_DEFAULT } from '../../constants/auth.js'
 import { SETTINGS_KEYS } from '../../constants/kv_store.js'
 import { KV_STORE_SCHEMA } from '../../types/kv_store.js'
-test('session cookie is never secure-only (NOMAD is served over plain HTTP on a LAN)', () => {
+test('no cookie is secure-only (NOMAD is served over plain HTTP on a LAN)', () => {
   assert.equal(SESSION_COOKIE_OPTIONS.secure, false)
   assert.equal(SESSION_COOKIE_OPTIONS.httpOnly, true)
   assert.equal(SESSION_COOKIE_OPTIONS.sameSite, 'lax')
+  assert.equal(XSRF_COOKIE_OPTIONS.secure, false)
+  assert.equal(XSRF_COOKIE_OPTIONS.maxAge, '24h')   // matches the session, not the app default of 2h
+  assert.equal(APP_COOKIE_SECURE, false)
 })
 test('auth keys exist but are not writable via the generic settings API', () => {
   assert.equal(KV_STORE_SCHEMA['auth.enabled'], 'boolean')
@@ -437,24 +464,48 @@ test('concurrent gets share one load', async () => {
   await Promise.all([c.get(), c.get(), c.get()])
   assert.equal(calls, 1)
 })
-test('a failed load is not cached', async () => {
+test('with no last good value a failed load rethrows and is not cached', async () => {
   let fail = true
   const c = new AuthSettingsCache(async () => { if (fail) throw new Error('db'); return S(true) }, 10_000, () => 0)
   await assert.rejects(c.get()); fail = false
   assert.equal((await c.get()).enabled, true)
+})
+test('a failed reload serves the last good value', async () => {
+  let t = 0, fail = false
+  const c = new AuthSettingsCache(async () => { if (fail) throw new Error('db'); return S(true) }, 10_000, () => t)
+  await c.get(); fail = true; t = 20_000
+  assert.equal((await c.get()).enabled, true)
+})
+// tests/functional/cookie_config.spec.ts (Japa, app booted)
+test('effective cookie options are never secure', ({ assert }) => {
+  assert.isFalse(config.get('app.http.cookie.secure'))
+  assert.isFalse(config.get('session.cookie.secure'))
+  assert.isFalse(config.get('shield.csrf.cookieOptions.secure'))
 })
 ```
 
 - [ ] **Step 2: Run** `node --import ts-node-maintained/register/esm --test tests/unit/auth_constants.spec.ts tests/unit/auth_settings_cache.spec.ts`. Expected: FAIL.
 - [ ] **Step 3: Implement** `constants/auth.ts`, `auth_settings_cache.ts` and the KV keys, then rerun the step-2 command. Expected: PASS.
 - [ ] **Step 4: Wire the framework.**
+  - `config/app.ts`: change `cookie.secure` from `app.inProduction` to `APP_COOKIE_SECURE`. Shield's `XSRF-TOKEN` is written via `encryptedCookie`, which merges these defaults.
   - `config/session.ts`: `defineConfig({ enabled: true, cookieName: SESSION_COOKIE_NAME, clearWithBrowser: false, age: SESSION_AGE, cookie: SESSION_COOKIE_OPTIONS, store: 'cookie', stores: { cookie: stores.cookie() } })`. Leave `SESSION_DRIVER` commented in `start/env.ts`; no new env var.
   - `config/auth.ts`: `defineConfig({ default: 'web', guards: { web: sessionGuard({ useRememberMeTokens: false, provider: sessionUserProvider({ model: () => import('#models/user') }) }) } })`, plus the `Authenticators` and `GuardEvents` type augmentations the package's own stub generates.
   - `adonisrc.ts`: add the `() => import('@adonisjs/auth/auth_provider')` provider after the session provider.
-  - `auth_state_middleware.ts`: `ctx.authState = await authState.get()`, then `next()`.
-  - `config/shield.ts` csrf: `enabled: true` and `exceptRoutes: (ctx) => !shouldEnforceCsrf(effectiveAuthEnabled(ctx.authState), ctx.request.url())`. Keep `enableXsrfCookie: true`. First check `node_modules/@adonisjs/shield/build/src/types.d.ts` to confirm that `exceptRoutes` accepts a function. If it does not, set `enabled: false` here and add `#middleware/csrf_gate_middleware`, which calls Shield's CSRF guard only when `shouldEnforceCsrf` is true. Also confirm in the shield CSRF guard source that the `XSRF-TOKEN` cookie is set even on excepted requests, so the frontend already holds a token when auth is switched on. If it is not set, call `ctx.request.csrfToken` (or `response.cookie('XSRF-TOKEN', …)`) in `auth_state_middleware`.
+  - `auth_state_middleware.ts`: when `ctx.route?.pattern` with the method is in `PUBLIC_ROUTES`, call `next()` without loading. Otherwise `ctx.authState = await authState.get()`, then `next()`.
+  - `config/shield.ts` csrf: set these keys. `exceptRoutes` accepting a function and the cookie being set on excepted requests are both confirmed in shield 8.2.0 by the review, so no fallback is needed.
+    - `enabled: true`
+    - `exceptRoutes: (ctx) => !shouldEnforceCsrf(effectiveAuthEnabled(ctx.authState), ctx.request.url())`
+    - `enableXsrfCookie: true`
+    - `cookieOptions: XSRF_COOKIE_OPTIONS`
   - `start/kernel.ts`: uncomment the session middleware and set the order listed under Interfaces.
-- [ ] **Step 5: Verify that nothing changes for an existing install.** `cd admin && npm ci && npm run typecheck`. Expected: no errors. With the dev stack running (`node ace migration:run` against dev MySQL), expected output: `migrated database/migrations/1787100000001_create_users_table`. Then `node ace serve` and run `curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8080/api/content-updates/check -H 'content-type: application/json' -d '{}'`. Expected: the same status as before this task (not 403 or 419; CSRF is not enforced while auth is off). `curl -sI localhost:8080/home | grep -i set-cookie` shows `nomad-session` without `Secure`.
+- [ ] **Step 5: Verify that nothing changes for an existing install, in production mode.**
+  1. `cd admin && npm ci && npm run typecheck`. Expected: no errors.
+  2. With the dev stack running, `node ace migration:run`. Expected: `migrated database/migrations/1787100000001_create_users_table`.
+  3. `node ace test functional --files tests/functional/cookie_config.spec.ts`. Expected: PASS.
+  4. `npm run build`, then `cd build && NODE_ENV=production node bin/server.js` with the dev `.env` values.
+     - `curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8080/api/content-updates/check -H 'content-type: application/json' -d '{}'`. Expected: the same status as before this task (not 403/302; CSRF is not enforced while auth is off).
+     - `curl -sI localhost:8080/home | grep -i set-cookie`. Expected: both `nomad-session` and `XSRF-TOKEN`, neither carrying `Secure`.
+  5. Stop MySQL and run `curl -sf localhost:8080/api/health`. Expected: `{"status":"ok"}`.
 - [ ] **Step 6: Run** `npm run test:unit`. Expected: all PASS.
 - [ ] **Step 7: Commit** `git commit -m "feat(auth): users table, session+auth+shield wiring (auth off by default)"`
 
@@ -472,11 +523,13 @@ test('a failed load is not cached', async () => {
 - Produces:
   - `class AuthService`. Every write calls `authState.invalidate()`.
     - `createUser(username: string, password: string, role: Role): Promise<User>`. Normalizes the username and throws `E_USERNAME_TAKEN` (an `Exception` with status 409 and message `'That username is already taken.'`) on a duplicate.
-    - `setPassword(user: User, password: string): Promise<void>`
-    - `setRole(user: User, role: Role): Promise<void>`
-    - `deleteUser(user: User): Promise<void>`
+    - `setPassword(user: User, password: string): Promise<void>`. Also increments `session_version`, which revokes every existing session of that user.
+    - `changeUser(actorId: number | null, targetId: number, change: { role?: Role; password?: string } | 'delete'): Promise<void>`
+      - Runs inside `db.transaction`. It loads all users with `.forUpdate()` and runs `checkUserChange` on that locked list, throwing a 422 `Exception` with the message. It then applies the change in the same transaction.
+      - A role change bumps `session_version`. The row lock serializes concurrent demotions (A15).
+    - `startSession(ctx: HttpContext, user: User): Promise<void>`: `auth.use('web').login(user)`, then `session.put('auth_iat', Date.now())` and `session.put('auth_sv', user.sessionVersion)`.
     - `listUsers(): Promise<{ id: number; username: string; role: Role; createdAt: string }[]>`
-    - `setAuthEnabled(enabled: boolean): Promise<void>`
+    - `setAuthEnabled(enabled: boolean): Promise<void>`. Disabling also increments every user's `session_version`, so cookies issued before a disable do not come back to life on re-enable.
     - `setGuestRead(guestRead: boolean): Promise<void>`
     - `getStatus(user: User | undefined): Promise<AuthStatusDto>`
   - `type AuthStatusDto = { enabled: boolean; guestRead: boolean; hasUsers: boolean; user: { id: number; username: string; role: Role } | null }` in `admin/types/auth.ts` (new; frontend imports it).
@@ -494,11 +547,11 @@ test('a failed load is not cached', async () => {
 | `PATCH /api/auth/settings` | `updateSettings` | `setGuestRead`, 200. |
 | `GET /api/auth/users` | `listUsers` | 200 with the list. |
 | `POST /api/auth/users` | `createUser` | 201 `{ user }` or 409. |
-| `PATCH /api/auth/users/:id` | `updateUser` | Uses `checkUserChange` for a role change (422 with message), then `setRole`/`setPassword`. |
-| `DELETE /api/auth/users/:id` | `deleteUser` | Uses `checkUserChange` (422), then `deleteUser`. |
-| `POST /api/auth/password` | `changePassword` | 401 if signed out. 422 `'Current password is incorrect.'`, then `setPassword`. |
+| `PATCH /api/auth/users/:id` | `updateUser` | `changeUser(actor, id, {role?, password?})`, returning 422 with the guard's message. |
+| `DELETE /api/auth/users/:id` | `deleteUser` | `changeUser(actor, id, 'delete')`, returning 422 with the guard's message. |
+| `POST /api/auth/password` | `changePassword` | 401 if signed out. 422 `'Current password is incorrect.'`. Otherwise `setPassword` (which revokes the user's other sessions), then `startSession` again so the current tab stays signed in. |
 
-The client IP comes from `request.ip()`.
+Every non-GET `/api/auth/*` handler requires `request.is(['json'])` and returns 415 `'Send JSON.'` otherwise. This, together with the always-on CSRF for `/api/auth/*` (Task 1 `shouldEnforceCsrf`), blocks cross-site form posts to `enable` (A6). `login` and `enable` call `startSession`. The client IP comes from `request.ip()` and is used only for throttling.
 
 - [ ] **Step 1: Write the failing test** `auth_validators.spec.ts`, which calls `validate()` on the compiled vine validators directly:
 
@@ -523,70 +576,134 @@ test('authSettingsValidator requires a boolean', async () => {
 - [ ] **Step 4: Implement** `AuthService`, `AuthController` and the routes. Register the `/api/auth` group near `/api/health` in `routes.ts`, and pass every route through `documented()` with `tags: ['auth']` and the response validators. A stub `inertia/pages/login.tsx` that renders `null` keeps `GET /login` from 500ing until Task 7.
 - [ ] **Step 5: Verify.** `npm run typecheck` passes. `node ace test functional --files tests/functional/openapi.spec.ts` passes, including the completeness gate. Manual check against the dev stack, with auth still off:
   1. `curl -s localhost:8080/api/auth/status` returns `{"enabled":false,"guestRead":true,"hasUsers":false,"user":null}`.
-  2. `curl -c j -b j -s -X POST localhost:8080/api/auth/enable -H 'content-type: application/json' -d '{"username":"Admin","password":"correcthorse","password_confirmation":"correcthorse"}'` returns 200 with `"username":"admin","role":"admin"`.
+  2. `curl -c j -b j -s localhost:8080/login -o /dev/null`. This sets `XSRF-TOKEN` in jar `j`; set `X=$(awk '/XSRF-TOKEN/{print $7}' j)`.
+     - `curl -c j -b j -s -X POST localhost:8080/api/auth/enable -H "X-XSRF-TOKEN: $X" -H 'content-type: application/json' -d '{"username":"Admin","password":"correcthorse","password_confirmation":"correcthorse"}'`. Expected: 200 with `"username":"admin","role":"admin"`.
+     - The same request with no `X-XSRF-TOKEN` header. Expected: JSON 403 `{"error":"csrf",…}`, once Task 5's handler exists; until then, Shield's 302.
+     - The same request sent as `-d username=x&password=…` (form encoded). Expected: 415.
   3. `curl -b j -s localhost:8080/api/auth/status` shows `"enabled":true` and `user.username == "admin"`.
-  4. Six bad logins in a row against `/api/auth/login` (CSRF is on now, so take the `XSRF-TOKEN` cookie from `GET /login` and send it as `X-XSRF-TOKEN`). The sixth returns 429 with a `Retry-After` header.
+  4. Six bad logins in a row against `/api/auth/login`, with `X-XSRF-TOKEN`. The sixth returns 429 with a `Retry-After` header.
   5. Run `node ace auth:…` later (Task 6), or `UPDATE kv_store SET value='false' WHERE \`key\`='auth.enabled'` to reset.
 - [ ] **Step 6: Commit** `git commit -m "feat(auth): auth API, login/enable/users endpoints with throttling"`
 
 ---
 
-### Task 5: Access-control middleware, shared auth props, route-policy gate
+### Task 5: Access-control middleware, CSRF error shape, shared auth props, HTTP tests
 
 **Files:**
-- Create: `admin/app/middleware/access_control_middleware.ts`, `admin/inertia/pages/errors/forbidden.tsx`, `admin/tests/functional/access_policy.spec.ts`
-- Modify: `admin/start/kernel.ts` (insert after `initialize_auth_middleware`), `admin/config/inertia.ts` (shared `auth`), `admin/types/system.ts:40-43` (`UsePageProps.auth: AuthStatusDto`)
+- Create:
+  - `admin/app/middleware/access_control_middleware.ts`
+  - `admin/inertia/pages/errors/forbidden.tsx`
+  - `admin/tests/functional/access_policy.spec.ts` (route/policy gate and snapshot)
+  - `admin/tests/functional/access_http.spec.ts` (real HTTP through the middleware stack)
+  - `admin/tests/functional/helpers/http_client.ts` (a tiny `fetch` wrapper with a cookie jar and XSRF handling)
+- Modify:
+  - `admin/start/kernel.ts` (insert between `initialize_auth_middleware` and shield)
+  - `admin/app/exceptions/handler.ts:32-34`
+  - `admin/config/inertia.ts` (shared `auth`)
+  - `admin/types/system.ts:40-43` (`UsePageProps.auth: AuthStatusDto`)
 
 **Interfaces:**
-- Consumes: `resolveRouteAccess`, `decideAccess`, `denialResponse` (Task 1); `ctx.authState`, `effectiveAuthEnabled` (Task 3); `AuthService.getStatus`, `AuthStatusDto` (Task 4).
+- Consumes: `resolveRouteAccess`, `decideAccess`, `denialResponse`, `isApiPath` and all lists (Task 1); `isSessionValid` (Task 2); `ctx.authState`, `effectiveAuthEnabled` (Task 3); `AuthService.getStatus`, `AuthStatusDto` (Task 4).
 - Produces:
   - Middleware behaviour:
-    - When `!effectiveAuthEnabled(ctx.authState)`, call `next()` straight away. With auth on and no admin, also `logger.warn` once per process.
-    - Otherwise call `await ctx.auth.check()`. Compute the level from `ctx.request.method()` and `ctx.route?.pattern`, with `settingKey` taken from `request.input('key')` for PATCH or `request.qs().key` for GET. Then `decideAccess` with `role: ctx.auth.user?.role ?? null`.
-    - On deny, map `denialResponse` to `response.status(..).send(body)`, `response.redirect().toPath(to)` or `response.status(403); inertia.render('errors/forbidden')`.
-  - Inertia shared prop `auth: (ctx) => AuthService.getStatus(ctx.auth?.user)`. It is cheap because `authState` is cached and `user` is already loaded by the middleware.
+    1. Resolve the level first. If it is `public`, call `next()`.
+    2. When `!effectiveAuthEnabled(ctx.authState)`, call `next()`. With auth on and no admin, also `logger.warn` once per process.
+    3. Otherwise run `await ctx.auth.check()`. If a user is present but `!isSessionValid({ iat: session.get('auth_iat'), sv: session.get('auth_sv') }, user.sessionVersion, Date.now())`, call `auth.use('web').logout()` and treat the request as a guest.
+    4. Compute the level from `ctx.request.method()` and `ctx.route?.pattern`, with `settingKey` taken from `request.input('key')` for PATCH or `request.qs().key` for GET. Then call `decideAccess` with `role: user?.role ?? null`. No IP or header is consulted.
+    5. On deny, map `denialResponse` to `response.status(..).send(body)`, `response.redirect().toPath(to)`, or `response.status(403); inertia.render('errors/forbidden')`.
+  - `handler.ts`: when `error.code === 'E_BAD_CSRF_TOKEN'` and `isApiPath(ctx.request.url())`, respond with JSON 403 `{ error: 'csrf', message: 'Your session expired. Reload the page and try again.' }`. Otherwise fall back to `super.handle`, where pages keep Shield's redirect-back.
+  - Inertia shared prop `auth: (ctx) => AuthService.getStatus(ctx.auth?.user)`.
+  - `http_client.ts`:
+    - `class TestClient { constructor(baseUrl: string); get(path): Promise<Response>; send(method, path, body?, opts?: { xsrf?: boolean; form?: boolean }): Promise<Response>; login(username, password): Promise<void> }`
+    - It stores `Set-Cookie` values and, unless `xsrf: false`, sends the current `XSRF-TOKEN` cookie as `X-XSRF-TOKEN`.
+    - `redirect: 'manual'`. The base URL is `http://${env.get('HOST')}:${env.get('PORT')}`, the server `tests/bootstrap.ts` already starts for functional suites. No new dependency.
 
-- [ ] **Step 1: Write the failing functional test** `tests/functional/access_policy.spec.ts`, in the same Japa style as `openapi.spec.ts`:
+The functional suite needs the dev MySQL and Redis (the same `.env` as `node ace serve`). Each group in `access_http.spec.ts` runs `testUtils.db().migrate()` in setup. Before each test it truncates `users` and the `auth.*` KV rows, and calls `authState.invalidate()`.
+
+- [ ] **Step 1: Write the failing tests.**
+
+`access_policy.spec.ts` (Japa, same style as `openapi.spec.ts`):
 
 ```ts
-import { PUBLIC_ROUTES, READ_PAGES, ADMIN_API_GETS, READ_API_WRITES, MEMBER_API_WRITES, resolveRouteAccess } from '../../app/utils/access_policy.js'
-test.group('Access policy vs. registered routes', () => {
-  test('every policy entry names a real route (no stale or misspelled entries)', ({ assert }) => {
-    const keys = new Set<string>()
-    for (const n of router.toJSON().root) for (const m of n.methods) keys.add(`${m} ${n.pattern}`)
-    const stale = [...PUBLIC_ROUTES, ...READ_PAGES, ...ADMIN_API_GETS, ...READ_API_WRITES, ...MEMBER_API_WRITES].filter((k) => !keys.has(k))
-    assert.deepEqual(stale, [])
-  })
-  test('every settings/installs/updates/custom-container route is admin', ({ assert }) => {
-    const leaks = router.toJSON().root.flatMap((n) => n.methods.map((m) => [m, n.pattern] as const))
-      .filter(([m, p]) =>
-        (/^\/(settings|supply-depot|easy-setup)/.test(p) && m === 'GET') ||
-        (/^\/api\/(system\/(services|update)|zim\/(upload|download|custom)|maps\/(download|extract)|rag\/(upload|re-embed|reset))/.test(p) && !['GET', 'HEAD'].includes(m)))
-      .filter(([m, p]) => resolveRouteAccess(m, p) !== 'admin')
-    assert.deepEqual(leaks, [])
-  })
+const routeKeys = () => router.toJSON().root.flatMap((n) => n.methods.filter((m) => m !== 'HEAD').map((m) => `${m} ${n.pattern}`))
+test('every policy entry names a real route (no stale or misspelled entries)', ({ assert }) => {
+  const keys = new Set(routeKeys())
+  assert.deepEqual([...PUBLIC_ROUTES, ...READ_PAGES, ...READ_API_GETS, ...READ_API_WRITES, ...MEMBER_API_WRITES].filter((k) => !keys.has(k)), [])
+})
+test('snapshot: the exact set of non-admin routes (review any change)', ({ assert }) => {
+  const nonAdmin = routeKeys().filter((k) => { const [m, p] = k.split(' '); return resolveRouteAccess(m, p) !== 'admin' }).sort()
+  // Literal list = PUBLIC_ROUTES + READ_PAGES + READ_API_GETS + READ_API_WRITES + MEMBER_API_WRITES
+  // + the /__transmit/* routes. /api/system/settings is absent: with no key it resolves to admin.
+  assert.deepEqual(nonAdmin, EXPECTED_NON_ADMIN_ROUTES /* sorted string[] literal in this file, written out in full */)
 })
 ```
 
-- [ ] **Step 2: Run** `node ace test functional --files tests/functional/access_policy.spec.ts`. Expected: it FAILS only if Task 1's lists contain a pattern that differs from the real one. Fix the list in `access_policy.ts` (e.g. the real pattern for `router.post('/')` in the chat group may be `/api/chat/sessions`), update the Task 1 unit test to match, and rerun until it PASSES.
-- [ ] **Step 3: Implement** the middleware, the kernel insertion, the shared prop, the `UsePageProps` type and `errors/forbidden.tsx`. The page uses `AppLayout` and shows the copy "This page needs an administrator account." with a "Sign in as a different user" link to `/login?next=<current>`.
-- [ ] **Step 4: Verify end to end** against the dev stack, with auth enabled from Task 4 and cookie jar `j` for the admin:
+`access_http.spec.ts`. Each test enables auth via `POST /api/auth/enable` as admin `admin`, and creates `kid` (role `user`) where needed:
 
-| Request | Guest, guestRead on | Guest, guestRead off | `user` role | admin |
-|---|---|---|---|---|
-| `GET /home` | 200 | 302 → `/login?next=%2Fhome` | 200 | 200 |
-| `GET /settings/system` | 302 → `/login?next=…` | 302 | 403 forbidden page | 200 |
-| `GET /api/zim/list` | 200 | 401 JSON | 200 | 200 |
-| `POST /api/system/services/install` | 401 JSON | 401 | 403 JSON | not 401/403 |
-| `PATCH /api/system/settings {key:'ui.theme'}` | 200 | 401 | 200 | 200 |
-| `PATCH /api/system/settings {key:'rag.enabled'}` | 401 | 401 | 403 | 200 |
-| `GET /api/system/settings?key=apps.homebox.apiKeyPepper` | 401 | 401 | 403 | 200 |
-| `GET /api/health` | 200 | 200 | 200 | 200 |
-| `GET /api/maps/styles` | 200 | 401 | 200 | 200 |
+```ts
+test('auth off: everything behaves as before, no CSRF needed outside /api/auth', async ({ assert }) => {
+  const c = new TestClient(base)
+  assert.equal((await c.get('/settings/system')).status, 200)
+  assert.notInclude([401, 403, 302], (await c.send('POST', '/api/content-updates/check', {}, { xsrf: false })).status)
+})
+test('health stays public and DB-free', async ({ assert }) => { assert.equal((await new TestClient(base).get('/api/health')).status, 200) })
+test('matrix: guest (guestRead on/off), user, admin', async ({ assert }) => {
+  // one assertion per row of this table, all requests carrying a valid XSRF token
+  // | request                                                   | guest on | guest off | user | admin |
+  // | GET /home                                                 | 200      | 302→/login?next=%2Fhome | 200 | 200 |
+  // | GET /settings/system                                      | 302      | 302       | 403  | 200   |
+  // | GET /api/zim/list                                         | 200      | 401       | 200  | 200   |
+  // | GET /api/zim/browse-library?url=http://x                  | 401      | 401       | 403  | !401/403 |
+  // | POST /api/system/services/install {}                      | 401      | 401       | 403  | !401/403 |
+  // | DELETE /api/chat/sessions/all                             | 401      | 401       | 403  | 200   |
+  // | POST /api/ollama/unload-chat-models {}                    | !401/403 | 401       | !401/403 | !401/403 |
+  // | PATCH /api/system/settings {key:'ui.theme',value:'dark'}  | 200      | 401       | 200  | 200   |
+  // | PATCH /api/system/settings {key:'rag.enabled',value:true} | 401      | 401       | 403  | 200   |
+  // | PATCH /api/system/settings?key=ui.theme body{key:'rag.enabled'} | 401 | 401     | 403  | 200   |  (body wins for PATCH)
+  // | GET /api/system/settings?key=apps.homebox.apiKeyPepper    | 401      | 401       | 403  | 200   |
+  // | GET /api/health                                           | 200      | 200       | 200  | 200   |
+})
+test('no network trust: loopback request without a session is a guest', async ({ assert }) => {
+  const c = new TestClient('http://127.0.0.1:' + env.get('PORT'))
+  const r = await c.send('POST', '/api/system/services/install', {}, {})
+  assert.equal(r.status, 401)
+  const spoof = await c.send('POST', '/api/system/services/install', {}, { headers: { 'X-Forwarded-For': '172.18.0.5' } })
+  assert.equal(spoof.status, 401)
+})
+test('missing XSRF on an allowed mutation is a JSON 403 csrf, not a 302', async ({ assert }) => {
+  const r = await admin.send('PATCH', '/api/system/settings', { key: 'ui.theme', value: 'dark' }, { xsrf: false })
+  assert.equal(r.status, 403); assert.equal((await r.json()).error, 'csrf')
+})
+test('signed-out client gets 401 before any CSRF check', async ({ assert }) => {
+  assert.equal((await new TestClient(base).send('POST', '/api/system/services/install', {}, { xsrf: false })).status, 401)
+})
+test('enable rejects form posts and missing XSRF while auth is off', async ({ assert }) => {
+  const c = new TestClient(base); await c.get('/login')
+  assert.equal((await c.send('POST', '/api/auth/enable', { username: 'evil', password: 'xxxxxxxx', password_confirmation: 'xxxxxxxx' }, { xsrf: false })).status, 403)
+  assert.equal((await c.send('POST', '/api/auth/enable', { username: 'evil', password: 'xxxxxxxx', password_confirmation: 'xxxxxxxx' }, { form: true })).status, 415)
+  assert.equal((await (await c.get('/api/auth/status')).json()).enabled, false)
+})
+test('password reset revokes other sessions', async ({ assert }) => {
+  const other = new TestClient(base); await other.login('admin', 'correcthorse')
+  await admin.send('POST', '/api/auth/password', { currentPassword: 'correcthorse', newPassword: 'newhorse12' })
+  assert.equal((await other.get('/api/auth/status').then((r) => r.json())).user, null)
+  assert.equal((await admin.get('/settings/system')).status, 200)   // the changing tab stays signed in
+})
+test('concurrent demotion of the last two admins leaves one admin', async ({ assert }) => {
+  // create admin2; admin demotes admin2 while admin2 demotes admin, in parallel
+  const [a, b] = await Promise.all([admin.send('PATCH', `/api/auth/users/${id2}`, { role: 'user' }), admin2.send('PATCH', `/api/auth/users/${id1}`, { role: 'user' })])
+  assert.sameMembers([a.status, b.status], [200, 422])
+})
+```
 
-Toggle guestRead with `PATCH /api/auth/settings`. Create a `user` with `POST /api/auth/users`. All of these return the listed status. Disable auth (`POST /api/auth/disable`), and every row returns the pre-plan status.
-- [ ] **Step 5: Run** `npm run test:unit && node ace test functional`. Expected: PASS.
-- [ ] **Step 6: Commit** `git commit -m "feat(auth): enforce route access policy when sign-in is on"`
+- [ ] **Step 2: Run** `node ace test functional --files tests/functional/access_policy.spec.ts --files tests/functional/access_http.spec.ts`.
+  - Expected: `access_http` FAILS on every auth-on case, because there is no middleware yet: 200s where 401/403 are expected, and a 302 where the csrf JSON is expected.
+  - `access_policy` FAILS wherever a Task 1 list entry differs from the real pattern. Fix the list (e.g. the real pattern for `router.post('/')` in the chat group may be `/api/chat/sessions`) and the Task 1 unit test to match.
+- [ ] **Step 3: Implement** the middleware, the kernel insertion, the handler change, the shared prop, the `UsePageProps` type and `errors/forbidden.tsx`.
+  - The forbidden page uses `AppLayout`, with the copy "This page needs an administrator account."
+  - It offers a "Sign in as a different user" button. The button calls `api.logout()` and then goes to `/login?next=<current>`, so a signed-in `user` is not bounced straight back (A11).
+- [ ] **Step 4: Run** the step-2 command. Expected: PASS. Then `npm run test:unit && node ace test functional`. Expected: PASS.
+- [ ] **Step 5: Commit** `git commit -m "feat(auth): enforce route access policy, JSON CSRF errors, session revocation"`
 
 ---
 
@@ -597,26 +714,30 @@ Toggle guestRead with `PATCH /api/auth/settings`. Create a `user` with `POST /ap
 - Test: `admin/tests/unit/auth_guards.spec.ts` (extend)
 
 **Interfaces:**
-- Consumes: `AuthService.createUser/setPassword/setRole/setAuthEnabled` (Task 4); `validatePassword`, `normalizeUsername` (Task 2).
+- Consumes: `AuthService.createUser/setPassword/changeUser/setAuthEnabled` (Task 4); `validatePassword`, `normalizeUsername`, `USERNAME_PATTERN` (Task 2).
 - Produces:
   - `node ace auth:reset-password <username> [--password=<pw>] [--create] [--role=admin|user]`, with `startApp: true`.
     - Without `--password`, prompt twice with `this.prompt.secure`. A mismatch exits 1 with `'Passwords do not match.'`
     - A password that fails `validatePassword` exits 1 with that message.
     - An unknown user without `--create` exits 1 with the `resolveResetPlan` error message `'No user by that name. Re-run with --create to add one.'`
-    - `--create` defaults the role to `admin`. `--role` on an existing user changes the role, and it refuses to demote the last admin via `checkUserChange` with actor `null`.
+    - `--create` defaults the role to `admin`. `--role` on an existing user changes the role through `changeUser(null, …)`, which uses the same locked last-admin guard.
+    - `setPassword` bumps `session_version`, so every existing session of that user is signed out, which is what a recovery tool should do.
     - Success prints `'Password updated for <u>.'` or `'Created <role> <u>.'`
-  - `node ace auth:disable`, with `startApp: true`, calls `setAuthEnabled(false)` and prints `'Sign-in is now off. Anyone on the network can use NOMAD without an account. It takes effect within 10 seconds.'`
-  - `export function resolveResetPlan(input: { exists: boolean; create: boolean; role?: string }): { kind: 'update' } | { kind: 'create'; role: Role } | { kind: 'error'; message: string }` in `auth_guards.ts`. It rejects any role other than `admin` or `user` with `'Role must be "admin" or "user".'`
+  - `node ace auth:disable`, with `startApp: true`, calls `setAuthEnabled(false)` (which also bumps every user's `session_version`) and prints `'Sign-in is now off. Anyone on the network can use NOMAD without an account. It takes effect within 10 seconds.'`
+  - `export function resolveResetPlan(input: { username: string; exists: boolean; create: boolean; role?: string }): { kind: 'update' } | { kind: 'create'; role: Role } | { kind: 'error'; message: string }` in `auth_guards.ts`. `username` is already normalized. Checks run in this order:
+    1. When `create && !exists`, a name that fails `USERNAME_PATTERN` gets `'Usernames are 3–32 characters: lowercase letters, digits, dot, dash or underscore.'`, so `ace` cannot create an account the login form rejects (A14).
+    2. A role other than `admin` or `user` gets `'Role must be "admin" or "user".'`
 
 - [ ] **Step 1: Write the failing tests** for `resolveResetPlan`:
 
 ```ts
 test('resolveResetPlan', () => {
-  assert.deepEqual(resolveResetPlan({ exists: true, create: false }), { kind: 'update' })
-  assert.deepEqual(resolveResetPlan({ exists: false, create: false }), { kind: 'error', message: 'No user by that name. Re-run with --create to add one.' })
-  assert.deepEqual(resolveResetPlan({ exists: false, create: true }), { kind: 'create', role: 'admin' })
-  assert.deepEqual(resolveResetPlan({ exists: false, create: true, role: 'user' }), { kind: 'create', role: 'user' })
-  assert.deepEqual(resolveResetPlan({ exists: true, create: false, role: 'root' }), { kind: 'error', message: 'Role must be "admin" or "user".' })
+  assert.deepEqual(resolveResetPlan({ username: 'admin', exists: true, create: false }), { kind: 'update' })
+  assert.deepEqual(resolveResetPlan({ username: 'bob', exists: false, create: false }), { kind: 'error', message: 'No user by that name. Re-run with --create to add one.' })
+  assert.deepEqual(resolveResetPlan({ username: 'bob', exists: false, create: true }), { kind: 'create', role: 'admin' })
+  assert.deepEqual(resolveResetPlan({ username: 'bob', exists: false, create: true, role: 'user' }), { kind: 'create', role: 'user' })
+  assert.deepEqual(resolveResetPlan({ username: 'admin', exists: true, create: false, role: 'root' }), { kind: 'error', message: 'Role must be "admin" or "user".' })
+  assert.deepEqual(resolveResetPlan({ username: 'jo smith', exists: false, create: true }), { kind: 'error', message: 'Usernames are 3–32 characters: lowercase letters, digits, dot, dash or underscore.' })
 })
 ```
 - [ ] **Step 2: Run** `node --import ts-node-maintained/register/esm --test tests/unit/auth_guards.spec.ts`. Expected: FAIL.
@@ -631,6 +752,8 @@ test('resolveResetPlan', () => {
 **Files:**
 - Create: `admin/inertia/lib/csrf.ts`, `admin/inertia/lib/auth.ts`, `admin/inertia/pages/login.tsx` (replace the stub), `admin/inertia/components/AuthStatus.tsx`
 - Modify: `admin/inertia/lib/api.ts` (constructor interceptor, auth methods, `fetch` calls at :344 and :370), `admin/inertia/pages/drug-reference/index.tsx:395,408,429`, `admin/inertia/components/ZimUploader/index.tsx:36`, `admin/inertia/layouts/AppLayout.tsx` (render `<AuthStatus/>` top-right), `admin/inertia/layouts/SettingsLayout.tsx` (render `<AuthStatus/>`), `admin/inertia/pages/home.tsx` (hide the Settings / Supply Depot / Easy Setup tiles when `!isAdminView(auth)`)
+  - Also hide admin-only controls on read pages when `!isAdminView(auth)`: the `rag.enabled` toggle in `inertia/components/chat/index.tsx:99`, the knowledge-base management entry points in chat, and `KbPolicyPromptBanner` (`inertia/components/chat/KbPolicyPromptBanner.tsx:45,67`).
+  - Add a "Change my password" modal reachable from `AuthStatus` for any signed-in user. A `user` cannot open the admin-only Security page, so this is their only way to change it (A13).
 - Test: `admin/tests/unit/frontend_auth.spec.ts`
 
 **Interfaces:**
@@ -639,7 +762,11 @@ test('resolveResetPlan', () => {
   - `readXsrfToken(cookieString: string): string | null`, which `decodeURIComponent`s the `XSRF-TOKEN` cookie value
   - `xsrfHeaders(): Record<string, string>`, which returns `{ 'X-XSRF-TOKEN': token }` or `{}`
   - `isAdminView(auth: AuthStatusDto | undefined): boolean`, true when auth is missing, off, or the role is admin
-  - `authErrorMessage(status: number, method: string): string | null`. A 401 on a non-GET returns `'Sign in to do that.'`. A 403 on a non-GET returns `'Only an administrator can do that.'`. Everything else returns `null`; GETs stay silent and components handle them.
+  - `authErrorMessage(status: number, method: string, url: string, errorCode?: string): string | null`. Returns `null` for GETs and for any URL containing `/auth/`, since auth forms show their own inline errors (A12). For other non-GETs:
+    - 403 with `errorCode === 'csrf'`: `'Your session expired. Reload the page and try again.'`
+    - 401: `'Sign in to do that.'`
+    - 403: `'Only an administrator can do that.'`
+    - anything else: `null`
   - `api.getAuthStatus()`, `api.login(username, password)`, `api.logout()`, `api.enableAuth(body)`, `api.disableAuth()`, `api.updateAuthSettings(guestRead)`, `api.listUsers()`, `api.createUser(body)`, `api.updateUser(id, body)`, `api.deleteUser(id)`, `api.changePassword(body)`. Each wraps the matching Task 4 route. These do **not** use `catchInternal`; they return `{ ok: true, data } | { ok: false, status: number, message: string }` so forms can show the server's message.
   - axios response interceptor: if `authErrorMessage` is non-null, send it through the global notification callback (`setGlobalNotificationCallback` in `inertia/lib/util.ts`) as type `error`, then reject as before. No automatic redirects.
 
@@ -660,22 +787,28 @@ test('isAdminView', () => {
   assert.equal(isAdminView({ enabled: true, guestRead: true, hasUsers: true, user: { id: 2, username: 'kid', role: 'user' } }), false)
   assert.equal(isAdminView({ enabled: true, guestRead: true, hasUsers: true, user: { id: 1, username: 'admin', role: 'admin' } }), true)
 })
-test('authErrorMessage is silent for GETs', () => {
-  assert.equal(authErrorMessage(401, 'post'), 'Sign in to do that.')
-  assert.equal(authErrorMessage(403, 'DELETE'), 'Only an administrator can do that.')
-  assert.equal(authErrorMessage(401, 'get'), null)
-  assert.equal(authErrorMessage(500, 'post'), null)
+test('authErrorMessage is silent for GETs and auth forms', () => {
+  assert.equal(authErrorMessage(401, 'post', '/system/services/install'), 'Sign in to do that.')
+  assert.equal(authErrorMessage(403, 'DELETE', '/zim/x'), 'Only an administrator can do that.')
+  assert.equal(authErrorMessage(403, 'post', '/ollama/chat', 'csrf'), 'Your session expired. Reload the page and try again.')
+  assert.equal(authErrorMessage(401, 'post', '/auth/login'), null)
+  assert.equal(authErrorMessage(401, 'get', '/zim/list'), null)
+  assert.equal(authErrorMessage(500, 'post', '/zim/x'), null)
 })
 ```
 
 - [ ] **Step 2: Run** `node --import ts-node-maintained/register/esm --test tests/unit/frontend_auth.spec.ts`. Expected: FAIL.
 - [ ] **Step 3: Implement** `csrf.ts` and `auth.ts`, then rerun. Expected: PASS.
-- [ ] **Step 4: Apply the headers.** Spread `xsrfHeaders()` into the headers of every raw mutating `fetch` listed under Files. For Uppy, use `headers: () => xsrfHeaders()` in the `XHRUpload` options. Then run the gate `grep -rnE "fetch\([^)]*\{[^}]*method: '(POST|PUT|PATCH|DELETE)'|XHRUpload" admin/inertia | grep -v xsrfHeaders`. Expected: only the `import XHRUpload` line. Inspect multi-line `fetch(` calls manually with `grep -rn -A4 "fetch(" admin/inertia | grep -B2 "method:"`.
+- [ ] **Step 4: Apply the headers.**
+  - Spread `xsrfHeaders()` into the headers of every raw mutating `fetch` listed under Files. For Uppy, use `headers: () => xsrfHeaders()` in the `XHRUpload` options.
+  - Run the file-level gate (A10): `grep -rlE "method: '(POST|PUT|PATCH|DELETE)'|XHRUpload" admin/inertia --include=*.ts --include=*.tsx | xargs grep -L xsrfHeaders`. Expected: empty output. Every file with a raw mutating request also references `xsrfHeaders`.
+  - Then confirm per call site that each `fetch(...)` with a mutating `method:` in those files spreads `xsrfHeaders()`, using `grep -rn -A4 "fetch(" admin/inertia | grep -B3 "method: '"`.
 - [ ] **Step 5: Build the login page and status badge.**
   - `login.tsx` renders the username and password fields and a "Sign in" button, with server errors shown inline. On success it does `window.location.assign(safeNextPath(next))`, a full reload so the shared props refresh.
   - `AuthStatus.tsx` renders nothing when `!auth.enabled`. Otherwise it shows "Sign in" (linking to `/login?next=<current path>`) or "<username> · Sign out", where Sign out calls `api.logout()` and then `window.location.assign('/home')`.
-- [ ] **Step 6: Verify in a browser** (dev stack, auth on, guestRead on). As a guest, home shows a "Sign in" link and no Settings tile, chat sends and streams, the theme toggle works, and `/settings/system` lands on `/login?next=%2Fsettings%2Fsystem`. After signing in as admin you land back on `/settings/system`. As admin, uploading a ZIM, running drug-reference "Download" and sending a chat with an image all succeed with no 403 or CSRF errors in the network tab. As a `user`, clicking an install button shows the "Only an administrator can do that." toast. `npm run typecheck` and `npm run test:unit` PASS.
-- [ ] **Step 7: Commit** `git commit -m "feat(auth): login page, XSRF headers on raw fetch/uploads, auth-aware UI"`
+- [ ] **Step 6: Guest walk-through for fail-closed GETs.** As a guest with guestRead on, open `/home`, `/chat`, `/maps`, `/docs/home`, `/drug-reference`, `/conditions` and `/about` with the network tab open. Expected: every 401 is from a call whose UI is admin-only and is hidden by `isAdminView`, such as the update banner or the benchmark banner. Any 401 that breaks a visible read feature means its route is added to `READ_API_GETS` and to the Task 5 snapshot, with a one-line justification in the commit message.
+- [ ] **Step 7: Verify in a browser** (dev stack, auth on, guestRead on). As a guest, home shows a "Sign in" link and no Settings tile, chat sends and streams, the theme toggle works, and `/settings/system` lands on `/login?next=%2Fsettings%2Fsystem`. After signing in as admin you land back on `/settings/system`. As admin, uploading a ZIM, running drug-reference "Download" and sending a chat with an image all succeed with no 403 or CSRF errors in the network tab. As a `user`, clicking an install button shows the "Only an administrator can do that." toast. `npm run typecheck` and `npm run test:unit` PASS.
+- [ ] **Step 8: Commit** `git commit -m "feat(auth): login page, XSRF headers on raw fetch/uploads, auth-aware UI"`
 
 ---
 
@@ -697,7 +830,7 @@ Page content by mode:
   - The "Let visitors read without signing in" toggle (the library, maps, chat and medical reference), wired to `api.updateAuthSettings`.
   - A users table with username, role select, "Reset password" (modal) and "Delete" (confirm modal). The server's 422 messages appear verbatim.
   - An "Add user" form.
-  - A "Change my password" form.
+  - The same "Change my password" modal as in `AuthStatus`.
   - A "Turn off sign-in" button with a confirm modal: "Anyone on your network will be able to change settings and install apps. Accounts are kept, so you can turn sign-in back on later."
 
 After a successful enable or disable, do `window.location.reload()`.
@@ -739,8 +872,11 @@ test('securityPageMode', () => {
     - Apps on their own ports are not covered.
     - Static map tiles under `/pmtiles/` and `/storage/maps/` stay reachable.
     - Throttle counters reset on restart.
-    - Sessions last 24 h.
-    - Scripts that call the API must sign in with a cookie jar and send `X-XSRF-TOKEN` while sign-in is on.
+    - Sessions expire 24 h after sign-in. Changing or resetting a password, changing a role, or turning sign-in off signs that user (or everyone) out everywhere. "Sign out" only clears the cookie in that browser; to revoke a stolen cookie, reset the password.
+    - Scripts that call the API must sign in with a cookie jar and send `X-XSRF-TOKEN` while sign-in is on. `/api/auth/*` always needs the token.
+    - No address-based trust. Requests from other containers on the `nomad` Docker network, from the host or from the LAN all need a session. With sign-in **off**, any installed app container can call the admin API, the same accepted risk as today.
+    - Live progress streams (`/__transmit`), such as install logs and model downloads, are visible to anyone who may read.
+    - Dozzle on port 9999 shows every container log to anyone on the LAN. It is not covered by sign-in; restrict it at the network level.
     - Chat history is shared by everyone who can use chat.
     - Not designed for internet exposure.
 
@@ -761,7 +897,8 @@ test('securityPageMode', () => {
 | Opt-in and off by default | Tasks 3 and 5: `auth.enabled` null→false, middleware no-ops |
 | First-run admin | Task 8 setup mode plus Task 4 `/api/auth/enable` |
 | `admin`/`user` roles | Tasks 2, 3, 4 |
-| Admin-only settings, installs, deletions, updates, custom containers and mutating API | Task 1 default rules, Task 5 gate test |
+| Admin-only settings, installs, deletions, updates, custom containers and mutating API | Task 1 fail-closed rules (GETs included), Task 5 snapshot and HTTP tests. The guest chat writes are the one flagged reading of "may read chat". |
+| No source-address trust (cross-plan constraint) | Global Constraints, Task 1 `decideAccess` arity test, Task 5 loopback/X-Forwarded-For test |
 | Guest-read toggle, default on | Tasks 3, 4, 8 |
 | `@adonisjs/auth` session guard | Task 3 |
 | `ace` reset | Task 6 |
@@ -772,9 +909,39 @@ test('securityPageMode', () => {
 
 - **Type names used across tasks:**
   - `AccessLevel`, `Role`, `AccessDecision` (Task 1)
+  - `isSessionValid`, `SESSION_MAX_AGE_MS` (Task 2)
   - `AuthState`, `AuthSettingsCache`, `authState`, `effectiveAuthEnabled` (Task 3)
-  - `AuthStatusDto` and `AuthService` methods (Task 4)
+  - `AuthStatusDto` and `AuthService` methods (`createUser`, `setPassword`, `changeUser`, `startSession`, `setAuthEnabled`, `setGuestRead`, `listUsers`, `getStatus`) (Task 4)
+  - `TestClient` (Task 5)
   - `resolveResetPlan` (Task 6)
   - `readXsrfToken`, `xsrfHeaders`, `isAdminView`, `authErrorMessage` (Task 7)
   - `securityPageMode` (Task 8)
-- **Open check for the implementer:** confirm in Task 3 Step 4 that Shield 8.2 accepts a function for `exceptRoutes` and sets `XSRF-TOKEN` on excepted requests. The fallback is spelled out there. `node_modules` was not installed when this plan was written.
+- **Open checks:** both Shield questions were closed by the review using shield 8.2.0 sources. `node_modules` was not installed when this plan was written, so the implementer runs `npm ci` first.
+
+## Review disposition
+
+Findings are from `docs/superpowers/reviews/2026-12-06-1-optional-auth-review.md`. Evidence was re-checked against the repo at `config/app.ts:37`, `inertia/components/chat/index.tsx:266,296,378`, `config/bodyparser.ts:14-16`, `start/routes.ts:104`, `constants/broadcast.ts`, `tests/bootstrap.ts:33-36`, the Phase 5 plan's migration names, and `app/services/docker_service.ts:890-897` for the cross-plan network finding. The package-source claims (shield, session, auth) are taken from the reviewer's `npm pack` reading.
+
+| Id | Disposition | Where / why |
+|---|---|---|
+| A1 | Accepted | `config/app.ts` cookie `secure` pinned false. Shield `cookieOptions: XSRF_COOKIE_OPTIONS` (`secure:false`, `maxAge:'24h'`). Unit test plus the functional `cookie_config.spec.ts` on the effective config, plus a `NODE_ENV=production` header check (Task 3). |
+| A2 | Accepted | Access control runs before Shield. `handler.ts` turns `E_BAD_CSRF_TOKEN` into JSON 403 `{error:'csrf'}` on API paths. `authErrorMessage` distinguishes csrf. HTTP tests cover both (Tasks 3, 5, 7). |
+| A3 | Accepted | `PUBLIC_ROUTES` skip the auth-state load (health stays DB-free). The cache serves the last good state on failure. A missing `users` table means `hasAdmin:false`. Unit and manual tests (Task 3). |
+| A4 | Accepted (session_version + issued-at, not the redis store) | The redis session store needs `@adonisjs/redis`, which is not a dependency. Instead `users.session_version` plus `auth_iat`/`auth_sv` in the session give a 24 h server-side expiry and revocation on password/role change and disable. Logout-only-clears-cookie is documented (Tasks 2–5, 9). |
+| A5 | Accepted | `POST /api/ollama/unload-chat-models` is `read`. Admin-only chat controls are hidden for non-admins (Tasks 1, 7). |
+| A6 | Accepted | CSRF is always enforced on `/api/auth/*`, and JSON is required (415 otherwise). HTTP test (Tasks 1, 4, 5). |
+| A7 | Accepted | API GETs fail closed via the `READ_API_GETS` allow-list. Snapshot test plus a guest walk-through (Tasks 1, 5, 7). |
+| A8 | Accepted | Every deletion and the marker writes are `admin`. The guest chat writes remain, flagged as the deliberate reading of "may read chat" (Decisions). |
+| A9 | Accepted | Real-HTTP functional tests through the middleware stack, via a `fetch` client with no new dependency. A non-admin route snapshot replaces the regex gate (Task 5). |
+| A10 | Accepted | File-level grep gate (Task 7 Step 4). |
+| A11 | Accepted | The forbidden page signs out before going to `/login` (Task 5). |
+| A12 | Accepted | The interceptor ignores `/auth/` URLs (Task 7). |
+| A13 | Accepted | "Change my password" lives in `AuthStatus` for any signed-in user (Tasks 7, 8). |
+| A14 | Accepted | `resolveResetPlan` applies `USERNAME_PATTERN` on create (Task 6). |
+| A15 | Accepted | `changeUser` runs in a transaction with `forUpdate()`. HTTP test for concurrent demotion (Tasks 4, 5). |
+| A16 | Accepted as documentation | Transmit channels and Dozzle are listed under limitations (Task 9). Per-channel transmit authorization is deferred: the channels carry progress and logs, not secrets, and gating them would break live progress for read users. |
+| A17 | Accepted | `GET /knowledge-base` is in `READ_PAGES` (Task 1). |
+| A18 | Accepted | Migration renamed `1787100000001_create_users_table.ts` (Task 3). |
+| Cross-plan (shared `nomad` network) | Accepted | Global Constraint "no trust by source address". `decideAccess` has no address input (arity test), and an HTTP test proves loopback and `X-Forwarded-For` get no special treatment. With auth off it is the documented accepted risk (Task 9). |
+
+None rejected outright. A4 and A16 were accepted in modified form, for the reasons given.
