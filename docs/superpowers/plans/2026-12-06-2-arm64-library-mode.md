@@ -552,10 +552,9 @@ git commit -m "ci: publish admin and sidecar images for linux/amd64 and linux/ar
 
 **Files:**
 - Modify: `install/install_nomad.sh` (`check_is_x86_64` `:106-119`, `create_nomad_directory` `:408-425`, `main` `:756-788`; URL/image constants belong to Phase 0 and are not touched here)
-- Modify: `install/tests/install_nomad_preflight_test.sh:59` (fix stale sentinel)
 - Create: `install/tests/install_nomad_arch_test.sh`
 
-Note: `install_nomad_preflight_test.sh` **fails on main today**: line 59 greps for `[[ "${BASH_SOURCE[0]}" == "$0" ]]` but the installer's guard at `install_nomad.sh:790` is `[ "${BASH_SOURCE:-$0}" = "$0" ]`. Change the test's grep string to the installer's actual guard (keep the installer guard; `${BASH_SOURCE:-$0}` is what makes `curl | bash` work).
+Note: the stale source-guard sentinel in `install_nomad_preflight_test.sh:59` is fixed by Phase 0 Task 3; this task only adds `install/tests/install_nomad_arch_test.sh`, which PR CI (Phase 0 Task 5) runs automatically.
 
 **Interfaces (bash functions):**
 - `normalize_host_arch <uname -m output>` → prints `amd64` | `arm64`, returns 1 for anything else.
@@ -577,12 +576,12 @@ Note: `install_nomad_preflight_test.sh` **fails on main today**: line 59 greps f
   - **Real ordering:** with `uname -m` → `aarch64`, `getconf` → `4096`, a fresh subshell running `run_platform_preflight` (no args) ends with `install_profile=library`; with `uname -m` → `x86_64` it ends with `install_profile` empty; `run_platform_preflight --profile=full` on `aarch64` → `full`; on `aarch64` with `getconf` → `16384` it exits 1 before `resolve_install_profile`.
   - `write_install_profile_marker` with `NOMAD_DIR` set to a `mktemp -d` and `sudo` stubbed to run the command: writes `library`; a second call with `install_profile=full` leaves `library`.
 - [ ] **Step 2: Run to verify it fails** — `bash install/tests/install_nomad_arch_test.sh` → `not ok` lines, exit 1.
-- [ ] **Step 3: Implement** the functions and `main` changes; fix the preflight test sentinel.
+- [ ] **Step 3: Implement** the functions and `main` changes.
 - [ ] **Step 4: Run both installer tests** — `bash install/tests/install_nomad_arch_test.sh && bash install/tests/install_nomad_preflight_test.sh && shellcheck install/install_nomad.sh` → all `ok`, exit 0, no new shellcheck findings.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add install/install_nomad.sh install/tests/install_nomad_arch_test.sh install/tests/install_nomad_preflight_test.sh
+git add install/install_nomad.sh install/tests/install_nomad_arch_test.sh
 git commit -m "feat(install): support arm64 hosts and write the install profile marker"
 ```
 

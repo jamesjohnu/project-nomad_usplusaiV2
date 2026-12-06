@@ -55,3 +55,20 @@ Each plan must produce working, tested software on its own. Dependencies (update
 ## What is left to each planner
 
 Exact files, names, signatures, tests and task order within each phase, following existing code patterns.
+
+## Review outcome (2026-12-06)
+
+Each plan was adversarially reviewed against the code by an independent reviewer (`docs/superpowers/reviews/`). The coordinator re-checked every blocker and the top major findings in the code before sending them back. Planners re-opened the evidence for every other finding, and each plan ends with a "Review disposition" table.
+
+| Phase | Plan tasks | Findings (blocker / major / minor) | Rejected or partly rejected | Blockers that changed the plan |
+|---|---|---|---|---|
+| 0 Fork distribution | 7 | 17 (1 / 9 / 7) | none | Fork could never offer an update: releases URL is upstream-only and the fork has no tags. Now routed through the distribution module, with the version line seeded from v1.35.2. |
+| 1 Optional auth | 9 | 18 (1 / 8 / 9) | none | Production cookies are `secure`, so login broke over plain-HTTP LAN. All cookies are now explicitly non-secure, with a test. |
+| 2 ARM64 + Library mode | 11 | 12 (1 / 5 / 6) | none | Images only published upstream; this became Phase 0. |
+| 3 Wi-Fi hotspot | 8 | 12 (0 / 4 / 8) | H10 in part | Hotspot without sign-in gave admin to Wi-Fi guests. It now requires Phase 1, and the guard hard-blocks the agent's paths. |
+| 4 Maps | 15 | 28 (2 / 10 / 16) | none | Valhalla needed internet to build; Valhalla port clashed with Homebox. Speed downloads are off with a `--network none` test, and the port moved to 8600 (reserved in Phase 5 too). |
+| 5 App catalog | 13 | 24 (2 / 10 / 12) | none | Third-party apps could reach the admin API and force past the guard; refresh silently swapped images. Now: own network, sign-in required, no `force`, digest pins and reviewable diffs. |
+| 6 Hybrid RAG | 10 | 24 (2 / 13 / 9) | R12, R21 in part | Gate could be passed by tuning on the gate set; migration could lose in-flight writes. Now: seeded 5-fold CV on held-out folds, dual-write from start, two-way reconcile, resume. |
+| Cross-plan | — | 2 (0 / 1 / 1) | — | — |
+
+Totals: 137 findings, 9 blockers, all resolved in the plans. Build order: 0 → 1 → (2, 4, 5, 6 in any order) → 3 (needs 1). Items the reviews could not verify from this environment (Pi hardware behaviour, some registry tags, libzim arm64 layout, symlink-following in bind mounts) are explicit verification steps in their plans, not assumptions.
