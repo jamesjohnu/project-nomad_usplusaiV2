@@ -177,6 +177,7 @@ git commit -m "feat(rag): BM25 sparse tokenizer and RRF fusion utils"
   - `decideMigrationPreflight(input: { points: number; freeBytes: number }): { ok: true; neededBytes: number } | { ok: false; neededBytes: number; reason: string }`
   - `decideReconcile(v2: Array<{ id: string; active: unknown }>, v1: Map<string, { active: unknown }>): { deleteIds: string[]; setActive: Array<{ id: string; active: boolean }> }`
   - `parseRetrievalMode(raw: string | null | undefined, fallback: RetrievalMode): RetrievalMode`, `parseRerankerEnabled(raw: unknown): boolean`
+  - `type SearchOptions` and `pickSearchOptions(...)`: Task 5 adds and tests them in this file
 
 Decisions this task fixes:
 - **A new collection is required.** In Qdrant 1.16, `UpdateCollection.sparse_vectors` only updates sparse vectors that already exist; there is no endpoint that adds a named vector. v1 was also created with an unnamed dense vector (`rag_service.ts:164-170`), so dense queries against v2 must name `using: 'dense'`.
@@ -332,9 +333,9 @@ Hybrid algorithm (after the existing preprocess/embedding, read target v2, `effe
 
 Dense mode and v1 reads take exactly today's code path.
 
-- [ ] **Step 1: Write the failing tests.**
-  - `tests/unit/rag_retrieval_settings.spec.ts` only exercises the pure parsers already covered in Task 2. Instead, extend the existing `rag_pipeline_prompt.spec.ts` (or the closest pipeline spec) with: an explicit `retrievalMode: 'hybrid'` reaches `ragService.searchSimilarDocuments` as `options.mode === 'hybrid'`, using that spec's existing fake RagService.
-  - Validator test in the existing settings-validator spec, if there is one, otherwise a new `settings_rag_retrieval.spec.ts`: `'rag.retrievalMode'` accepts `'dense'`, `'hybrid'` and `''`, and rejects `'bm25'` with the message `Retrieval method must be "dense" or "hybrid".`
+- [ ] **Step 1: Write the failing tests.** Pipeline option resolution goes through a pure helper, `pickSearchOptions(opts: { retrievalMode?: RetrievalMode; reranker?: boolean }, stored: { retrievalMode: RetrievalMode; reranker: boolean }): SearchOptions`, which lives in `rag_index_routing.ts`. No existing `node:test` spec fakes the pipeline's RagService; `ollama_controller_chat.spec.ts` is Japa.
+  - `rag_index_routing.spec.ts`: `pickSearchOptions({}, { retrievalMode: 'hybrid', reranker: true })` deep-equals `{ mode: 'hybrid', rerank: true }`. `pickSearchOptions({ retrievalMode: 'dense', reranker: false }, { retrievalMode: 'hybrid', reranker: true })` deep-equals `{ mode: 'dense', rerank: false }`, because an explicit option wins, as `minFinalScore` already does.
+  - New `tests/unit/settings_rag_retrieval.spec.ts`, using `validateSettingValue` as in `service_logs_url.spec.ts`: `'rag.retrievalMode'` accepts `'dense'`, `'hybrid'` and `''`, and rejects `'bm25'` with exactly `Retrieval method must be "dense" or "hybrid".` `'rag.reranker'` accepts `true`/`false`.
 - [ ] **Step 2: Run and confirm FAIL.**
 - [ ] **Step 3: Implement the hybrid path, settings resolvers, validator and pipeline wiring.** The pipeline's `opts.retrievalMode ?? await resolveRetrievalMode()` mirrors `minFinalScore`. In `eval_retrieval_service.ts`, default to `RAG_DEFAULT_RETRIEVAL_MODE`, never the KV value. Ablation printing: add rows `sparse only`, `+ RRF fusion` when the stages are present.
 - [ ] **Step 4: Run the unit tests and confirm PASS** (`npm run test:eval` and the new spec files).
@@ -458,7 +459,7 @@ Placement in `searchSimilarDocuments` when `options.rerank`:
 4. If it returns `reranked`, set `finalScore = rerankScore`, fill `floorOut` from its counts, and apply `applySourceDiversity` to `kept`. The returned `score` is `rerankScore`; `metadata.semantic_score` stays.
 5. If it returns `fallback`, continue down the non-rerank path unchanged and set `trace.rerankFallbackReason`.
 
-- [ ] **Step 1: Write the failing test.** Extend the pipeline spec: with a fake RagService, `reranker: true` reaches `searchSimilarDocuments` as `options.rerank === true`. Without the option and with KV unset, `rerank` is `false`.
+- [ ] **Step 1: Write the failing test** in `rerank_score.spec.ts`. `resolveRerankFloor(minFinalScore: number, override: number | undefined, anchors)` (add it to `rerank_score.ts`) returns `override` when it is defined. Otherwise it returns `mapFloorToRerankScale(minFinalScore, anchors)`. `resolveRerankFloor(0, undefined, anchors) === 0` keeps "Off" meaning off.
 - [ ] **Step 2: Run and confirm FAIL. Step 3: Implement. Step 4: Run and confirm PASS.**
 - [ ] **Step 5: Calibrate the anchors.** Run the sweep over grid `G = 0 0.001 0.005 0.01 0.02 0.05 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 0.9` for both modes:
 
