@@ -12,6 +12,7 @@ Close the gaps the benchmark found between this NOMAD fork and its strongest riv
 
 | # | Feature | Rival it answers | Plan file |
 |---|---|---|---|
+| 0 | Fork distribution: CI, installer, compose and updater publish/pull this fork's own images and files (added after review finding B1, verified: every one points at upstream Crosstalk today) | prerequisite for all | `plans/2026-12-06-0-fork-distribution.md` |
 | 1 | Optional authentication | Umbrel 2.0 accounts, Cosmos MFA/OIDC, Open WebUI RBAC | `plans/2026-12-06-1-optional-auth.md` |
 | 2 | Official ARM64 / Raspberry Pi 5 support + no-AI "Library mode" install profile | IIAB, Kiwix Hotspot, Prepper Disk, PREPD | `plans/2026-12-06-2-arm64-library-mode.md` |
 | 3 | Wi-Fi hotspot mode | IIAB, Kiwix Hotspot, RACHEL, Prepper Disk | `plans/2026-12-06-3-wifi-hotspot.md` |
@@ -47,7 +48,8 @@ Phases are independent deliverables. Each plan must produce working, tested soft
 - Stack: AdonisJS 6 + TypeScript backend, React/Inertia frontend, Lucid migrations in `admin/database/migrations/`, settings in `KVStore`, background work on BullMQ queues.
 - Tests: `node:test` unit specs in `admin/tests/unit/*.spec.ts` (run with `npm run test:unit` in `admin/`); pure decision logic goes in `admin/app/utils/*` so it is unit-testable without Docker/DB, as the codebase already does (e.g. `kb_ingest_decision.ts`).
 - Every behaviour change is opt-in or invisible to existing installs.
-- Host-level actions from the containerised admin app go through an explicit, narrow mechanism (existing sidecar pattern in `install/sidecar-*`), never by mounting the whole host.
+- Host-level actions from the containerised admin app go through an explicit, narrow mechanism with an allowlisted request contract validated on the host side. (Correction from planning: existing containers already mount more than this implies — the disk collector mounts `/:/host:ro` and the admin app has `docker.sock` — so no new mechanism may assume the admin app is trusted; Phase 3 uses a host systemd agent for this reason.)
+- Any feature that widens who can reach the admin UI (e.g. the hotspot) must not hand admin rights to unauthenticated clients (review finding H2, verified: custom apps can mount paths outside storage with only a warning, `custom_app_guard.ts:100-104`).
 - Each plan ends with docs updates under `admin/docs/` and a README/FAQ line where user-visible.
 
 ## What is left to each planner
